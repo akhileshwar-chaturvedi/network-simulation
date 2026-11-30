@@ -2,31 +2,45 @@ import numpy as np
 import pandas as pd
 
 class MultiPathSimulation:
-    def __init__(self, steps=170, mean_arrival=70, burstiness=0.5, seed=42):
+    def __init__(self, steps=150, mean_arrival=80, burstiness=0.5, seed=42):
         self.steps = steps
         self.mean_arrival = mean_arrival
         self.burstiness = burstiness
         np.random.seed(seed)
 
-        # Equal baseline propagation delays & comparable capacities (No fixed fast/slow path)
-        self.base_latencies = [16.0, 17.0, 18.0]
-        self.capacities = [100, 100, 100]
-
     def run(
         self,
         strategy="Adaptive ML Routing",
+        primary_path=0,
         inject_path=None,
         inject_start=40,
-        inject_end=80,
-        inject_delay=45.0,
+        inject_end=90,
+        inject_delay=55.0,
     ):
         records = []
         event_logs = []
 
-        # Unbiased Q-table initialization (Agent has zero prior bias toward any path)
+        # Assign clean distinct tiers based on user-selected Primary (Base Fast) Path
+        other_paths = [p for p in [0, 1, 2] if p != primary_path]
+        medium_path = other_paths[0]
+        slow_path = other_paths[1]
+
+        base_latencies = [0.0, 0.0, 0.0]
+        capacities = [100, 100, 100]
+
+        base_latencies[primary_path] = 12.0   # Base Fast (~16-18 ms with load)
+        capacities[primary_path] = 120
+
+        base_latencies[medium_path] = 25.0    # Medium Backup (~30-33 ms with load)
+        capacities[medium_path] = 100
+
+        base_latencies[slow_path] = 42.0      # Slow Backup (~48-52 ms with load)
+        capacities[slow_path] = 80
+
+        # Unbiased Q-table initialization
         q_values = np.array([-20.0, -20.0, -20.0])
         alpha = 0.50        # Fast adaptation on active path
-        probe_alpha = 0.30  # Responsive telemetry probing on alternate paths
+        probe_alpha = 0.25  # Telemetry probe learning rate for alternate paths
 
         prev_path = None
         total_switches = 0
@@ -38,22 +52,17 @@ class MultiPathSimulation:
                 "Details": f"User injected +{inject_delay:.0f} ms congestion on Path {inject_path} (Steps {inject_start} to {inject_end})"
             })
 
-        # Phase shifts so different paths naturally become fastest at different intervals
-        phase_shifts = [0.0, 2.1, 4.2]
-
         for step in range(self.steps):
             # Generate arrival traffic with sinusoidal burstiness
             burst_wave = 1.0 + self.burstiness * np.sin(2 * np.pi * step / 50.0)
             arrivals = max(10, int(np.random.poisson(self.mean_arrival * burst_wave)))
 
-            # Calculate dynamic path latencies with shifting background cross-traffic
+            # Calculate clean, distinct path latencies
             path_latencies = []
             for p in range(3):
-                # Dynamic background traffic wave unique to each path
-                cross_traffic = 14.0 * (1.0 + np.sin(2 * np.pi * step / 75.0 + phase_shifts[p]))
-                load_factor = (arrivals / self.capacities[p]) * 6.0
-                jitter = np.random.normal(0, 1.3)
-                lat = max(6.0, self.base_latencies[p] + cross_traffic + load_factor + jitter)
+                load_factor = (arrivals / capacities[p]) * 7.0
+                jitter = np.random.normal(0, 1.2)
+                lat = max(5.0, base_latencies[p] + load_factor + jitter)
 
                 # Apply manual congestion injection if active in this step window
                 if inject_path == p and (inject_start <= step <= inject_end):
@@ -64,9 +73,9 @@ class MultiPathSimulation:
             # Select Path based on Strategy
             if strategy == "Static Round-Robin":
                 selected_path = step % 3
-                reason = "Fixed cyclic sequence (Blind to dynamic load)"
+                reason = "Fixed cyclic sequence (Blind to congestion)"
             else:
-                # Adaptive ML (Unbiased Telemetry-Guided Q-Learning)
+                # Adaptive ML (Telemetry-Guided Q-Learning)
                 selected_path = int(np.argmax(q_values))
                 reason = f"Lowest estimated delay ({path_latencies[selected_path]} ms)"
 
@@ -86,7 +95,7 @@ class MultiPathSimulation:
                 event_logs.append({
                     "Step": step,
                     "Type": "✅ CONGESTION CLEARED",
-                    "Details": f"Manual congestion on Path {inject_path} ended; telemetry probes monitoring recovery"
+                    "Details": f"Manual congestion on Path {inject_path} ended; telemetry probes detecting recovery"
                 })
 
             prev_path = selected_path
