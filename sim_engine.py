@@ -8,9 +8,9 @@ class MultiPathSimulation:
         self.burstiness = burstiness
         np.random.seed(seed)
 
-        # Base latencies (ms) and queue capacities for 3 paths
-        self.base_latencies = [12.0, 25.0, 42.0]
-        self.capacities = [120, 100, 80]
+        # Equal baseline propagation delays & comparable capacities (No fixed fast/slow path)
+        self.base_latencies = [16.0, 17.0, 18.0]
+        self.capacities = [100, 100, 100]
 
     def run(
         self,
@@ -23,11 +23,10 @@ class MultiPathSimulation:
         records = []
         event_logs = []
 
-        # Q-table initialization for Adaptive ML (Q-Learning)
-        q_values = np.array([-12.0, -25.0, -42.0])
-        alpha = 0.45      # Fast adaptation when congestion hits
-        probe_alpha = 0.22  # Telemetry probe learning rate for unselected paths
-        epsilon = 0.01    # Minimal random exploration to prevent unnecessary spikes
+        # Unbiased Q-table initialization (Agent has zero prior bias toward any path)
+        q_values = np.array([-20.0, -20.0, -20.0])
+        alpha = 0.50        # Fast adaptation on active path
+        probe_alpha = 0.30  # Responsive telemetry probing on alternate paths
 
         prev_path = None
         total_switches = 0
@@ -39,17 +38,22 @@ class MultiPathSimulation:
                 "Details": f"User injected +{inject_delay:.0f} ms congestion on Path {inject_path} (Steps {inject_start} to {inject_end})"
             })
 
+        # Phase shifts so different paths naturally become fastest at different intervals
+        phase_shifts = [0.0, 2.1, 4.2]
+
         for step in range(self.steps):
             # Generate arrival traffic with sinusoidal burstiness
             burst_wave = 1.0 + self.burstiness * np.sin(2 * np.pi * step / 50.0)
             arrivals = max(10, int(np.random.poisson(self.mean_arrival * burst_wave)))
 
-            # Calculate instantaneous path latencies
+            # Calculate dynamic path latencies with shifting background cross-traffic
             path_latencies = []
             for p in range(3):
-                load_factor = (arrivals / self.capacities[p]) * 8.0
-                jitter = np.random.normal(0, 1.5)
-                lat = max(5.0, self.base_latencies[p] + load_factor + jitter)
+                # Dynamic background traffic wave unique to each path
+                cross_traffic = 14.0 * (1.0 + np.sin(2 * np.pi * step / 75.0 + phase_shifts[p]))
+                load_factor = (arrivals / self.capacities[p]) * 6.0
+                jitter = np.random.normal(0, 1.3)
+                lat = max(6.0, self.base_latencies[p] + cross_traffic + load_factor + jitter)
 
                 # Apply manual congestion injection if active in this step window
                 if inject_path == p and (inject_start <= step <= inject_end):
@@ -60,15 +64,11 @@ class MultiPathSimulation:
             # Select Path based on Strategy
             if strategy == "Static Round-Robin":
                 selected_path = step % 3
-                reason = "Fixed cyclic sequence (Blind to congestion)"
+                reason = "Fixed cyclic sequence (Blind to dynamic load)"
             else:
-                # Adaptive ML (Q-Learning with Telemetry Probing)
-                if np.random.rand() < epsilon:
-                    selected_path = int(np.random.choice([0, 1, 2]))
-                    reason = "Active telemetry probe check"
-                else:
-                    selected_path = int(np.argmax(q_values))
-                    reason = f"Lowest estimated delay ({path_latencies[selected_path]} ms)"
+                # Adaptive ML (Unbiased Telemetry-Guided Q-Learning)
+                selected_path = int(np.argmax(q_values))
+                reason = f"Lowest estimated delay ({path_latencies[selected_path]} ms)"
 
             # Track Path Switches
             switched = False
@@ -86,7 +86,7 @@ class MultiPathSimulation:
                 event_logs.append({
                     "Step": step,
                     "Type": "✅ CONGESTION CLEARED",
-                    "Details": f"Manual congestion on Path {inject_path} ended; telemetry probes detecting recovery"
+                    "Details": f"Manual congestion on Path {inject_path} ended; telemetry probes monitoring recovery"
                 })
 
             prev_path = selected_path
@@ -102,7 +102,7 @@ class MultiPathSimulation:
             reward = -effective_latency - (dropped_pkts * 2.0)
             q_values[selected_path] = q_values[selected_path] + alpha * (reward - q_values[selected_path])
 
-            # 2. Active Telemetry Probing update for unselected paths (enables automatic recovery)
+            # 2. Active Telemetry Probing update for unselected paths
             for p in range(3):
                 if p != selected_path:
                     probe_reward = -path_latencies[p]
