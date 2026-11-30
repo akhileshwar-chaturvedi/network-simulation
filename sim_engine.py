@@ -22,11 +22,12 @@ class MultiPathSimulation:
     ):
         records = []
         event_logs = []
-        
+
         # Q-table initialization for Adaptive ML (Q-Learning)
         q_values = np.array([-12.0, -25.0, -42.0])
-        alpha = 0.35  # Learning rate
-        epsilon = 0.05  # Exploration factor
+        alpha = 0.45      # Fast adaptation when congestion hits
+        probe_alpha = 0.22  # Telemetry probe learning rate for unselected paths
+        epsilon = 0.01    # Minimal random exploration to prevent unnecessary spikes
 
         prev_path = None
         total_switches = 0
@@ -46,7 +47,6 @@ class MultiPathSimulation:
             # Calculate instantaneous path latencies
             path_latencies = []
             for p in range(3):
-                # Natural load + random jitter
                 load_factor = (arrivals / self.capacities[p]) * 8.0
                 jitter = np.random.normal(0, 1.5)
                 lat = max(5.0, self.base_latencies[p] + load_factor + jitter)
@@ -62,13 +62,13 @@ class MultiPathSimulation:
                 selected_path = step % 3
                 reason = "Fixed cyclic sequence (Blind to congestion)"
             else:
-                # Adaptive ML (Epsilon-greedy Q-Learning)
+                # Adaptive ML (Q-Learning with Telemetry Probing)
                 if np.random.rand() < epsilon:
                     selected_path = int(np.random.choice([0, 1, 2]))
-                    reason = "Exploration check"
+                    reason = "Active telemetry probe check"
                 else:
                     selected_path = int(np.argmax(q_values))
-                    reason = f"Lowest predicted delay ({path_latencies[selected_path]} ms)"
+                    reason = f"Lowest estimated delay ({path_latencies[selected_path]} ms)"
 
             # Track Path Switches
             switched = False
@@ -79,14 +79,14 @@ class MultiPathSimulation:
                     event_logs.append({
                         "Step": step,
                         "Type": "🔀 PATH SWITCH",
-                        "Details": f"Shifted Path {prev_path} ➔ Path {selected_path} | Path {prev_path} latency hit {path_latencies[prev_path]} ms"
+                        "Details": f"Shifted Path {prev_path} ➔ Path {selected_path} | Path {prev_path}: {path_latencies[prev_path]} ms, Path {selected_path}: {path_latencies[selected_path]} ms"
                     })
 
             if inject_path is not None and step == inject_end + 1:
                 event_logs.append({
                     "Step": step,
                     "Type": "✅ CONGESTION CLEARED",
-                    "Details": f"Manual congestion on Path {inject_path} ended; normal latency restored"
+                    "Details": f"Manual congestion on Path {inject_path} ended; telemetry probes detecting recovery"
                 })
 
             prev_path = selected_path
@@ -98,9 +98,15 @@ class MultiPathSimulation:
                 overflow_ratio = min(0.45, (effective_latency - 55.0) / 100.0)
                 dropped_pkts = int(arrivals * overflow_ratio)
 
-            # Update Q-value using observed reward (-Latency - Penalty for drops)
+            # 1. Direct Q-value update for the chosen active path
             reward = -effective_latency - (dropped_pkts * 2.0)
             q_values[selected_path] = q_values[selected_path] + alpha * (reward - q_values[selected_path])
+
+            # 2. Active Telemetry Probing update for unselected paths (enables automatic recovery)
+            for p in range(3):
+                if p != selected_path:
+                    probe_reward = -path_latencies[p]
+                    q_values[p] = q_values[p] + probe_alpha * (probe_reward - q_values[p])
 
             records.append({
                 "step": step,
